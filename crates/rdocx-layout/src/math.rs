@@ -727,6 +727,8 @@ struct ListItem<'a> {
     classes: Option<(MathAtom, MathAtom)>,
 }
 
+// Short-lived per-list items. Boxing the run would add an allocation per atom.
+#[allow(clippy::large_enum_variant)]
 enum ListBody<'a> {
     /// Part of a run: one non-ordinary atom, a stretch of ordinary
     /// characters, or explicit spacing.
@@ -783,22 +785,21 @@ fn layout_expressions(
     for item in &items {
         let path = format!("{source_path}/expression/{}", item.expression);
         let structure = matches!(item.body, ListBody::Structure(_));
-        if let Some((left, _)) = item.classes {
-            if let Some((expression, class, previous_structure)) = previous {
-                let atom_space =
-                    font_size * f64::from(inter_atom_space_mu(class, left, script)) / 18.0;
-                let gap = if expression == item.expression {
-                    atom_space
-                } else if structure && previous_structure && structure_gap > 0.0 {
-                    structure_gap
-                } else if structure || previous_structure {
-                    atom_space + structure_gap
-                } else {
-                    atom_space
-                };
-                if gap > 0.0 {
-                    pieces.push(MathAtom::spacer(gap));
-                }
+        if let Some((left, _)) = item.classes
+            && let Some((expression, class, previous_structure)) = previous
+        {
+            let atom_space = font_size * f64::from(inter_atom_space_mu(class, left, script)) / 18.0;
+            let gap = if expression == item.expression {
+                atom_space
+            } else if structure && previous_structure && structure_gap > 0.0 {
+                structure_gap
+            } else if structure || previous_structure {
+                atom_space + structure_gap
+            } else {
+                atom_space
+            };
+            if gap > 0.0 {
+                pieces.push(MathAtom::spacer(gap));
             }
         }
         pieces.push(match &item.body {
