@@ -37,6 +37,10 @@
 /// Mono, each with Regular, Bold, Italic, and BoldItalic variants. Gelasio keeps
 /// its original upright and italic variable faces. Selawik supplies Regular and
 /// Bold. Noto Sans Symbols 2 supplies only the approved subset repertoire.
+///
+/// With the `runtime-bundled-fonts` feature none of these files is compiled
+/// in; the inventory is whatever [`set_bundled_font_data`] registered.
+#[cfg(not(feature = "runtime-bundled-fonts"))]
 pub fn bundled_font_data() -> Vec<(&'static str, &'static [u8])> {
     vec![
         // Carlito — metric-compatible replacement for Calibri
@@ -179,6 +183,26 @@ pub fn bundled_font_data() -> Vec<(&'static str, &'static [u8])> {
             include_bytes!("../fonts/NotoSansJP-F266a-subset.ttf").as_slice(),
         ),
     ]
+}
+
+#[cfg(feature = "runtime-bundled-fonts")]
+static RUNTIME_BUNDLED_FONTS: std::sync::OnceLock<Vec<(&'static str, &'static [u8])>> =
+    std::sync::OnceLock::new();
+
+/// The bundled inventory registered with [`set_bundled_font_data`], in
+/// registration order (which is also fallback order). Empty before that.
+#[cfg(feature = "runtime-bundled-fonts")]
+pub fn bundled_font_data() -> Vec<(&'static str, &'static [u8])> {
+    RUNTIME_BUNDLED_FONTS.get().cloned().unwrap_or_default()
+}
+
+/// Register the bundled inventory for a build that does not compile the font
+/// files in, such as a size-constrained WebAssembly module that ships its own
+/// font files. Call once before the first layout; a later call is refused and
+/// returns false. Fonts load in the given order, which decides fallback order.
+#[cfg(feature = "runtime-bundled-fonts")]
+pub fn set_bundled_font_data(fonts: Vec<(&'static str, &'static [u8])>) -> bool {
+    RUNTIME_BUNDLED_FONTS.set(fonts).is_ok()
 }
 
 #[cfg(test)]

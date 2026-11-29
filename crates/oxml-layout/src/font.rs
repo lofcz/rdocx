@@ -3694,6 +3694,11 @@ fn multilingual_break_opportunities(text: &str) -> HashSet<usize> {
                 == unicode_linebreak::BreakClass::ComplexContext
         })
     };
+    // `uax14-only-line-breaks` leaves out the dictionary and LSTM models. A
+    // word boundary is kept only between two complex-context characters, so
+    // text without adjacent Thai, Lao, Khmer or Myanmar letters breaks the
+    // same either way.
+    #[cfg(not(feature = "uax14-only-line-breaks"))]
     let mut opportunities = icu_segmenter::WordSegmenter::new_auto(Default::default())
         .segment_str(text)
         .filter(|offset| {
@@ -3703,6 +3708,11 @@ fn multilingual_break_opportunities(text: &str) -> HashSet<usize> {
                 && complex_context(text[*offset..].chars().next())
         })
         .collect::<HashSet<_>>();
+    #[cfg(feature = "uax14-only-line-breaks")]
+    let mut opportunities = {
+        let _ = complex_context;
+        HashSet::new()
+    };
     for (offset, _) in unicode_linebreak::linebreaks(text) {
         if offset > 0 {
             opportunities.insert(offset);

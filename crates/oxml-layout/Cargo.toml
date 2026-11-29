@@ -25,6 +25,12 @@ tag-name = "rpptx-v{{version}}"
 [features]
 default = ["system-fonts"]
 system-fonts = ["fontdb/fs", "fontdb/fontconfig"]
+# Compile none of the bundled font files in; the host registers its own
+# inventory with `bundled_fonts::set_bundled_font_data` (WebAssembly size).
+runtime-bundled-fonts = []
+# Break complex-script text (Thai, Lao, Khmer, Myanmar) by UAX 14 alone,
+# without the ICU dictionary and LSTM word models (WebAssembly size).
+uax14-only-line-breaks = []
 
 [dependencies]
 thiserror = { workspace = true }
