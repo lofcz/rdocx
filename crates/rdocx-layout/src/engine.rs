@@ -12006,7 +12006,7 @@ fn layout_paragraph_with_source_and_table(
         );
         let strike = projected.force_strike || effective_rpr.strike.unwrap_or(false);
         let dstrike = effective_rpr.dstrike.unwrap_or(false);
-        let highlight = effective_rpr.highlight.and_then(highlight_to_color);
+        let highlight = run_background(&effective_rpr);
 
         // Superscript/subscript handling
         let mut baseline_offset = 0.0;
@@ -12476,7 +12476,7 @@ fn layout_paragraph_with_source_and_table(
                         let segment_strike =
                             projected.force_strike || segment_rpr.strike.unwrap_or(false);
                         let segment_dstrike = segment_rpr.dstrike.unwrap_or(false);
-                        let segment_highlight = segment_rpr.highlight.and_then(highlight_to_color);
+                        let segment_highlight = run_background(&segment_rpr);
                         let mut segment_baseline_offset = 0.0;
                         if let Some(vertical) = segment_rpr.vert_align.as_deref() {
                             match vertical {
@@ -17400,6 +17400,24 @@ fn shape_word_multilingual_items(
 }
 
 /// Convert a highlight color enum to an RGBA Color.
+/// What Word paints behind a run's text: its named highlight, or else the fill
+/// of its character shading (`w:shd`), which is how a highlight in any colour
+/// is written.
+fn run_background(rpr: &CT_RPr) -> Option<Color> {
+    if let Some(color) = rpr.highlight.and_then(highlight_to_color) {
+        return Some(color);
+    }
+    let shading = rpr.shading.as_deref()?;
+    let paint = if shading.val == "solid" {
+        shading.color.as_deref()
+    } else {
+        shading.fill.as_deref()
+    };
+    paint
+        .filter(|hex| hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()))
+        .map(Color::from_hex)
+}
+
 fn highlight_to_color(h: ST_HighlightColor) -> Option<Color> {
     match h {
         ST_HighlightColor::None => None,

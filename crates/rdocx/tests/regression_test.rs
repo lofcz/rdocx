@@ -414255,3 +414255,30 @@ fn comment_terminal_paragraph_publication_refuses_incompatible_imported_ids_and_
         }
     }
 }
+
+/// A highlight in a colour Word has no name for is written as character
+/// shading; the PDF paints its fill behind the text as Word does.
+#[test]
+fn run_shading_fill_paints_behind_the_text_like_a_highlight() {
+    let mut input = empty_story_layout_input();
+    input.document = CT_Document::from_xml(
+        br#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t xml:space="preserve">plain </w:t></w:r><w:r><w:rPr><w:shd w:val="clear" w:color="auto" w:fill="A7F3D0"/></w:rPr><w:t>shaded</w:t></w:r><w:r><w:rPr><w:shd w:val="clear" w:color="auto" w:fill="auto"/></w:rPr><w:t> auto</w:t></w:r></w:p></w:body></w:document>"#,
+    )
+    .expect("shaded document parses");
+    let layout = rdocx_layout::layout_document_deterministic(&input).expect("layout");
+    let fills: Vec<_> = layout
+        .pages
+        .iter()
+        .flat_map(|page| compatibility_page_elements(&page.elements))
+        .filter_map(|element| match element {
+            oxml_layout::PositionedElement::FilledRect { rect, color } => Some((*rect, *color)),
+            _ => None,
+        })
+        .collect();
+    let shaded: Vec<_> = fills
+        .iter()
+        .filter(|(_, color)| *color == oxml_layout::Color::from_hex("A7F3D0"))
+        .collect();
+    assert_eq!(shaded.len(), 1, "one fill behind the shaded run: {fills:?}");
+    assert!(shaded[0].0.width > 10.0);
+}
