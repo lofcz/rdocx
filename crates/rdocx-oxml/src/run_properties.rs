@@ -2150,7 +2150,7 @@ impl CT_RPr {
             || !self.color_extra_attributes.is_empty()
     }
 
-    fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.is_empty_in(true)
     }
 

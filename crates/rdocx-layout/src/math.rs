@@ -131,7 +131,10 @@ pub(crate) fn layout_officemath(
     source_path: &str,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<(MeasuredMath, bool)> {
-    let size = finite_positive(font_size).unwrap_or(DEFAULT_MATH_SIZE);
+    let size = equation_explicit_font_size(equation)
+        .and_then(finite_positive)
+        .or_else(|| finite_positive(font_size))
+        .unwrap_or(DEFAULT_MATH_SIZE);
     let font_family = math_properties
         .and_then(|properties| properties.math_font.as_deref())
         .filter(|family| !family.is_empty())
@@ -630,6 +633,148 @@ fn layout_math_variant(
 
 fn twips_to_points(value: u32) -> f64 {
     value as f64 / 20.0
+}
+
+fn equation_explicit_font_size(equation: &OfficeMath) -> Option<f64> {
+    match equation {
+        OfficeMath::Inline(value) => expressions_explicit_font_size(&value.expressions),
+        OfficeMath::Display(display) => display
+            .equations
+            .iter()
+            .find_map(|eq| expressions_explicit_font_size(&eq.expressions)),
+    }
+}
+
+fn expressions_explicit_font_size(expressions: &[MathExpression]) -> Option<f64> {
+    for expression in expressions {
+        match expression {
+            MathExpression::Run(run) => {
+                if let Some(sz) = run.r_pr.as_ref().and_then(|rpr| rpr.sz) {
+                    return Some(sz.to_pt());
+                }
+            }
+            MathExpression::Fraction(value) => {
+                if let Some(sz) = value.ctrl_pr.as_ref().and_then(|rpr| rpr.sz) {
+                    return Some(sz.to_pt());
+                }
+                if let Some(sz) = expressions_explicit_font_size(&value.numerator.expressions)
+                    .or_else(|| expressions_explicit_font_size(&value.denominator.expressions))
+                {
+                    return Some(sz);
+                }
+            }
+            MathExpression::Subscript(value) | MathExpression::Superscript(value) => {
+                if let Some(sz) = value.ctrl_pr.as_ref().and_then(|rpr| rpr.sz) {
+                    return Some(sz.to_pt());
+                }
+                if let Some(sz) = expressions_explicit_font_size(&value.base.expressions)
+                    .or_else(|| expressions_explicit_font_size(&value.script.expressions))
+                {
+                    return Some(sz);
+                }
+            }
+            MathExpression::SubSuperscript(value) => {
+                if let Some(sz) = value.ctrl_pr.as_ref().and_then(|rpr| rpr.sz) {
+                    return Some(sz.to_pt());
+                }
+                if let Some(sz) = expressions_explicit_font_size(&value.base.expressions)
+                    .or_else(|| expressions_explicit_font_size(&value.subscript.expressions))
+                    .or_else(|| expressions_explicit_font_size(&value.superscript.expressions))
+                {
+                    return Some(sz);
+                }
+            }
+            MathExpression::PreSubSuperscript(value) => {
+                if let Some(sz) = value.ctrl_pr.as_ref().and_then(|rpr| rpr.sz) {
+                    return Some(sz.to_pt());
+                }
+                if let Some(sz) = expressions_explicit_font_size(&value.base.expressions)
+                    .or_else(|| expressions_explicit_font_size(&value.subscript.expressions))
+                    .or_else(|| expressions_explicit_font_size(&value.superscript.expressions))
+                {
+                    return Some(sz);
+                }
+            }
+            MathExpression::Radical(value) => {
+                if let Some(sz) = value.ctrl_pr.as_ref().and_then(|rpr| rpr.sz) {
+                    return Some(sz.to_pt());
+                }
+                if let Some(sz) = expressions_explicit_font_size(&value.base.expressions)
+                    .or_else(|| expressions_explicit_font_size(&value.degree.expressions))
+                {
+                    return Some(sz);
+                }
+            }
+            MathExpression::Matrix(value) => {
+                if let Some(sz) = value.ctrl_pr.as_ref().and_then(|rpr| rpr.sz) {
+                    return Some(sz.to_pt());
+                }
+                for row in &value.rows {
+                    for cell in &row.cells {
+                        if let Some(sz) = expressions_explicit_font_size(&cell.expressions) {
+                            return Some(sz);
+                        }
+                    }
+                }
+            }
+            MathExpression::LowerLimit(value) | MathExpression::UpperLimit(value) => {
+                if let Some(sz) = value.ctrl_pr.as_ref().and_then(|rpr| rpr.sz) {
+                    return Some(sz.to_pt());
+                }
+                if let Some(sz) = expressions_explicit_font_size(&value.base.expressions)
+                    .or_else(|| expressions_explicit_font_size(&value.limit.expressions))
+                {
+                    return Some(sz);
+                }
+            }
+            MathExpression::Nary(value) => {
+                if let Some(sz) = value.ctrl_pr.as_ref().and_then(|rpr| rpr.sz) {
+                    return Some(sz.to_pt());
+                }
+                if let Some(sz) = expressions_explicit_font_size(&value.base.expressions)
+                    .or_else(|| expressions_explicit_font_size(&value.subscript.expressions))
+                    .or_else(|| expressions_explicit_font_size(&value.superscript.expressions))
+                {
+                    return Some(sz);
+                }
+            }
+            MathExpression::Delimiter(value) => {
+                if let Some(sz) = value.ctrl_pr.as_ref().and_then(|rpr| rpr.sz) {
+                    return Some(sz.to_pt());
+                }
+                for arg in &value.arguments {
+                    if let Some(sz) = expressions_explicit_font_size(&arg.expressions) {
+                        return Some(sz);
+                    }
+                }
+            }
+            MathExpression::Accent(value) => {
+                if let Some(sz) = value.ctrl_pr.as_ref().and_then(|rpr| rpr.sz) {
+                    return Some(sz.to_pt());
+                }
+                if let Some(sz) = expressions_explicit_font_size(&value.base.expressions) {
+                    return Some(sz);
+                }
+            }
+            MathExpression::Bar(value) => {
+                if let Some(sz) = value.ctrl_pr.as_ref().and_then(|rpr| rpr.sz) {
+                    return Some(sz.to_pt());
+                }
+                if let Some(sz) = expressions_explicit_font_size(&value.base.expressions) {
+                    return Some(sz);
+                }
+            }
+            MathExpression::BorderBox(value) => {
+                if let Some(sz) = value.ctrl_pr.as_ref().and_then(|rpr| rpr.sz) {
+                    return Some(sz.to_pt());
+                }
+                if let Some(sz) = expressions_explicit_font_size(&value.base.expressions) {
+                    return Some(sz);
+                }
+            }
+        }
+    }
+    None
 }
 
 fn apply_limit_defaults(equation: &mut OfficeMath, properties: Option<&MathProperties>) {
@@ -1261,6 +1406,41 @@ fn layout_bar(
     })
 }
 
+fn resolve_run_style_and_color(
+    run: &MathRun,
+    context: MathLayoutStyle,
+    color: Color,
+) -> (MathLayoutStyle, Color) {
+    let context = if let Some(run_size) = run
+        .r_pr
+        .as_ref()
+        .and_then(|rpr| rpr.sz)
+        .and_then(|hp| finite_positive(hp.to_pt()))
+    {
+        let scale = if context.root_size > 0.0 {
+            context.font_size / context.root_size
+        } else {
+            1.0
+        };
+        MathLayoutStyle {
+            font_size: run_size * scale,
+            ..context
+        }
+    } else {
+        context
+    };
+    let color = run
+        .r_pr
+        .as_ref()
+        .and_then(|rpr| rpr.color.as_deref())
+        .filter(|hex| {
+            *hex != "auto" && hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit())
+        })
+        .map(Color::from_hex)
+        .unwrap_or(color);
+    (context, color)
+}
+
 fn layout_run(
     run: &MathRun,
     fm: &mut FontManager,
@@ -1270,6 +1450,7 @@ fn layout_run(
     source_path: &str,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<MeasuredMath> {
+    let (context, color) = resolve_run_style_and_color(run, context, color);
     let font_size = context.font_size;
     let font_id = fm.resolve_font_for_text(font_family, false, false, &run.text)?;
     let data = fm.font_data(font_id)?;
@@ -1444,6 +1625,7 @@ fn layout_fallback_run(
     source_path: &str,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<MeasuredMath> {
+    let (context, color) = resolve_run_style_and_color(run, context, color);
     let style = if run.properties.normal == Some(true) || run.properties.literal == Some(true) {
         MathStyle::Plain
     } else {
@@ -4855,5 +5037,82 @@ mod tests {
             };
             assert!(upper.transform.f + sup_height < lower.transform.f);
         }
+    }
+
+    #[test]
+    fn math_run_r_pr_font_size_and_color_control_pdf_layout() {
+        let mut fm = FontManager::new();
+        let mut small = OfficeMath::inline(vec![MathExpression::Superscript(MathScript::new(
+            MathArgument::text("x"),
+            MathArgument::text("2"),
+        ))]);
+        let mut large = small.clone();
+
+        let small_rpr = rdocx_oxml::CT_RPr {
+            font_ascii: Some("Cambria Math".to_owned()),
+            font_hansi: Some("Cambria Math".to_owned()),
+            font_cs: Some("Cambria Math".to_owned()),
+            sz: Some(rdocx_oxml::HalfPoint::from_pt(10.0)),
+            sz_cs: Some(rdocx_oxml::HalfPoint::from_pt(10.0)),
+            color: Some("112233".to_owned()),
+            ..rdocx_oxml::CT_RPr::default()
+        };
+        let large_rpr = rdocx_oxml::CT_RPr {
+            sz: Some(rdocx_oxml::HalfPoint::from_pt(20.0)),
+            sz_cs: Some(rdocx_oxml::HalfPoint::from_pt(20.0)),
+            ..small_rpr.clone()
+        };
+        small.apply_run_properties(&small_rpr);
+        large.apply_run_properties(&large_rpr);
+
+        let mut diagnostics = Vec::new();
+        let (small_measured, _) = layout_officemath(
+            &small,
+            &mut fm,
+            11.0,
+            Color::BLACK,
+            400.0,
+            None,
+            "small",
+            &mut diagnostics,
+        )
+        .unwrap();
+        let (large_measured, _) = layout_officemath(
+            &large,
+            &mut fm,
+            11.0,
+            Color::BLACK,
+            400.0,
+            None,
+            "large",
+            &mut diagnostics,
+        )
+        .unwrap();
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+
+        // Large (20pt) should be roughly double the dimensions of small (10pt)
+        let width_ratio = large_measured.width / small_measured.width;
+        assert!(
+            (1.8..=2.2).contains(&width_ratio),
+            "expected ~2x width ratio, got {width_ratio} (small={}, large={})",
+            small_measured.width,
+            large_measured.width
+        );
+
+        let mut large_sizes = Vec::new();
+        walk(&large_measured.group.children, &mut |element, _| {
+            if let PositionedElement::Text(run) = element {
+                large_sizes.push((run.text.clone(), run.font_size, run.color));
+            }
+        });
+        assert!(large_sizes.len() >= 2, "{large_sizes:?}");
+        let base_size = large_sizes[0].1;
+        let sup_size = large_sizes[1].1;
+        assert!((base_size - 20.0).abs() < 0.01, "base_size={base_size}");
+        assert!(
+            sup_size < base_size * 0.8,
+            "superscript should scale down: base={base_size}, sup={sup_size}"
+        );
+        assert_eq!(large_sizes[0].2, Color::from_hex("112233"));
     }
 }

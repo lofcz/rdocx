@@ -6,7 +6,8 @@ use quick_xml::events::{BytesEnd, BytesStart, BytesText, Event};
 use quick_xml::{Reader, Writer, XmlVersion};
 
 use crate::error::{OxmlError, Result};
-use crate::namespace::M_NS;
+use crate::namespace::{M_NS, W_NS};
+use crate::properties::CT_RPr;
 use crate::raw_xml::capture_element;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -33,7 +34,7 @@ struct ParsedElement {
 }
 
 /// One inline OfficeMath equation.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct CT_OMath {
     pub expressions: Vec<MathExpression>,
     preservation: Preservation,
@@ -88,6 +89,16 @@ impl CT_OMath {
                 .any(MathExpression::has_unsupported_content)
     }
 
+    /// Recursively apply default Word run properties to all math runs and containers.
+    ///
+    /// Existing properties already set on a run's `r_pr` or a container's `ctrl_pr`
+    /// take precedence and are not overwritten.
+    pub fn apply_run_properties(&mut self, r_pr: &CT_RPr) {
+        for expression in &mut self.expressions {
+            expression.apply_run_properties(r_pr);
+        }
+    }
+
     pub(crate) fn write_xml_in<W: Write>(
         &self,
         writer: &mut Writer<W>,
@@ -108,7 +119,7 @@ impl CT_OMath {
 }
 
 /// One display OfficeMath paragraph.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct CT_OMathPara {
     pub properties: MathParagraphProperties,
     pub equations: Vec<CT_OMath>,
@@ -182,6 +193,13 @@ impl CT_OMathPara {
             || self.equations.iter().any(CT_OMath::has_unsupported_content)
     }
 
+    /// Recursively apply default Word run properties to every equation in this display paragraph.
+    pub fn apply_run_properties(&mut self, r_pr: &CT_RPr) {
+        for equation in &mut self.equations {
+            equation.apply_run_properties(r_pr);
+        }
+    }
+
     pub(crate) fn write_xml_in<W: Write>(
         &self,
         writer: &mut Writer<W>,
@@ -219,7 +237,7 @@ impl CT_OMathPara {
 }
 
 /// Inline or display OfficeMath at a paragraph boundary.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum OfficeMath {
     Inline(CT_OMath),
     Display(CT_OMathPara),
@@ -246,6 +264,17 @@ impl OfficeMath {
         match self {
             Self::Inline(value) => value.has_unsupported_content(),
             Self::Display(value) => value.has_unsupported_content(),
+        }
+    }
+
+    /// Recursively apply default Word run properties to all math runs and containers.
+    ///
+    /// Existing properties already set on a run's `r_pr` or a container's `ctrl_pr`
+    /// take precedence and are not overwritten.
+    pub fn apply_run_properties(&mut self, r_pr: &CT_RPr) {
+        match self {
+            Self::Inline(value) => value.apply_run_properties(r_pr),
+            Self::Display(value) => value.apply_run_properties(r_pr),
         }
     }
 
@@ -276,7 +305,7 @@ impl OfficeMath {
 }
 
 /// One expression in the normalized OfficeMath tree.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum MathExpression {
     Run(MathRun),
     Fraction(MathFraction),
@@ -381,6 +410,80 @@ impl MathExpression {
         }
     }
 
+    /// Recursively apply default Word run properties to this expression and its children.
+    ///
+    /// Existing properties already set on a run's `r_pr` or a container's `ctrl_pr`
+    /// take precedence and are not overwritten.
+    pub fn apply_run_properties(&mut self, r_pr: &CT_RPr) {
+        match self {
+            Self::Run(value) => merge_run_properties_defaults(&mut value.r_pr, r_pr),
+            Self::Fraction(value) => {
+                merge_run_properties_defaults(&mut value.ctrl_pr, r_pr);
+                value.numerator.apply_run_properties(r_pr);
+                value.denominator.apply_run_properties(r_pr);
+            }
+            Self::Subscript(value) | Self::Superscript(value) => {
+                merge_run_properties_defaults(&mut value.ctrl_pr, r_pr);
+                value.base.apply_run_properties(r_pr);
+                value.script.apply_run_properties(r_pr);
+            }
+            Self::SubSuperscript(value) => {
+                merge_run_properties_defaults(&mut value.ctrl_pr, r_pr);
+                value.base.apply_run_properties(r_pr);
+                value.subscript.apply_run_properties(r_pr);
+                value.superscript.apply_run_properties(r_pr);
+            }
+            Self::PreSubSuperscript(value) => {
+                merge_run_properties_defaults(&mut value.ctrl_pr, r_pr);
+                value.base.apply_run_properties(r_pr);
+                value.subscript.apply_run_properties(r_pr);
+                value.superscript.apply_run_properties(r_pr);
+            }
+            Self::Radical(value) => {
+                merge_run_properties_defaults(&mut value.ctrl_pr, r_pr);
+                value.degree.apply_run_properties(r_pr);
+                value.base.apply_run_properties(r_pr);
+            }
+            Self::Matrix(value) => {
+                merge_run_properties_defaults(&mut value.ctrl_pr, r_pr);
+                for row in &mut value.rows {
+                    for cell in &mut row.cells {
+                        cell.apply_run_properties(r_pr);
+                    }
+                }
+            }
+            Self::LowerLimit(value) | Self::UpperLimit(value) => {
+                merge_run_properties_defaults(&mut value.ctrl_pr, r_pr);
+                value.base.apply_run_properties(r_pr);
+                value.limit.apply_run_properties(r_pr);
+            }
+            Self::Nary(value) => {
+                merge_run_properties_defaults(&mut value.ctrl_pr, r_pr);
+                value.base.apply_run_properties(r_pr);
+                value.subscript.apply_run_properties(r_pr);
+                value.superscript.apply_run_properties(r_pr);
+            }
+            Self::Delimiter(value) => {
+                merge_run_properties_defaults(&mut value.ctrl_pr, r_pr);
+                for argument in &mut value.arguments {
+                    argument.apply_run_properties(r_pr);
+                }
+            }
+            Self::Accent(value) => {
+                merge_run_properties_defaults(&mut value.ctrl_pr, r_pr);
+                value.base.apply_run_properties(r_pr);
+            }
+            Self::Bar(value) => {
+                merge_run_properties_defaults(&mut value.ctrl_pr, r_pr);
+                value.base.apply_run_properties(r_pr);
+            }
+            Self::BorderBox(value) => {
+                merge_run_properties_defaults(&mut value.ctrl_pr, r_pr);
+                value.base.apply_run_properties(r_pr);
+            }
+        }
+    }
+
     fn from_raw(raw: &[u8], inherited: &[(String, String)]) -> Result<Option<Self>> {
         if !valid_expression_shape(raw, inherited)? {
             return Ok(None);
@@ -441,7 +544,7 @@ impl From<MathRun> for MathExpression {
 }
 
 /// A recursively nested OfficeMath argument.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct MathArgument {
     pub expressions: Vec<MathExpression>,
     preservation: Preservation,
@@ -466,6 +569,13 @@ impl MathArgument {
                 .expressions
                 .iter()
                 .any(MathExpression::has_unsupported_content)
+    }
+
+    /// Recursively apply default Word run properties to all expressions in this argument.
+    pub fn apply_run_properties(&mut self, r_pr: &CT_RPr) {
+        for expression in &mut self.expressions {
+            expression.apply_run_properties(r_pr);
+        }
     }
 
     fn from_raw(raw: &[u8], inherited: &[(String, String)]) -> Result<Self> {
@@ -589,10 +699,12 @@ impl MathScriptStyle {
 }
 
 /// Text-bearing OfficeMath run.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct MathRun {
     pub text: String,
     pub properties: MathRunProperties,
+    /// Optional WordprocessingML run properties (`<w:rPr>`) inside `<m:r>`.
+    pub r_pr: Option<CT_RPr>,
     preservation: Preservation,
 }
 
@@ -607,31 +719,41 @@ impl MathRun {
     fn from_raw(raw: &[u8], inherited: &[(String, String)]) -> Result<Self> {
         let mut parsed = parse_element(raw, inherited)?;
         let mut properties = MathRunProperties::default();
+        let mut r_pr = None;
         let mut text = String::new();
         let mut modeled = 0usize;
+        let mut saw_text = false;
         for child in parsed.children {
-            match math_local_name(&child, &parsed.bindings)?.as_deref() {
-                Some("rPr") if modeled == 0 => {
-                    properties = parse_run_properties(&child, &parsed.bindings)?;
-                    preserve_modeled_child(
-                        &mut parsed.preservation,
-                        "rPr",
-                        &child,
-                        &parsed.bindings,
-                    );
-                    modeled += 1;
-                }
-                Some("t") => {
-                    text.push_str(&element_text(&child)?);
-                    preserve_modeled_child(&mut parsed.preservation, "t", &child, &parsed.bindings);
-                    modeled += 1;
-                }
-                _ => parsed.preservation.raw_children.push((modeled, child)),
+            if math_local_name(&child, &parsed.bindings)?.as_deref() == Some("rPr") && modeled == 0
+            {
+                properties = parse_run_properties(&child, &parsed.bindings)?;
+                preserve_modeled_child(&mut parsed.preservation, "rPr", &child, &parsed.bindings);
+                modeled += 1;
+            } else if r_pr.is_none()
+                && !saw_text
+                && word_local_name(&child, &parsed.bindings)?.as_deref() == Some("rPr")
+            {
+                r_pr = Some(parse_word_rpr(&child, &parsed.bindings)?);
+                preserve_modeled_child(
+                    &mut parsed.preservation,
+                    "w:rPr",
+                    &child,
+                    &parsed.bindings,
+                );
+                modeled += 1;
+            } else if math_local_name(&child, &parsed.bindings)?.as_deref() == Some("t") {
+                text.push_str(&element_text(&child)?);
+                preserve_modeled_child(&mut parsed.preservation, "t", &child, &parsed.bindings);
+                saw_text = true;
+                modeled += 1;
+            } else {
+                parsed.preservation.raw_children.push((modeled, child));
             }
         }
         Ok(Self {
             text,
             properties,
+            r_pr,
             preservation: parsed.preservation,
         })
     }
@@ -648,6 +770,9 @@ impl MathRun {
             |writer| {
                 let had_properties = has_preserved_modeled_child(&self.preservation, "rPr");
                 let emit_properties = !self.properties.is_empty() || had_properties;
+                let had_w_rpr = has_preserved_modeled_child(&self.preservation, "w:rPr");
+                let emit_w_rpr =
+                    self.r_pr.as_ref().is_some_and(|rpr| !rpr.is_empty()) || had_w_rpr;
                 if emit_properties && !had_properties {
                     write_run_properties(writer, &self.properties, emission)?;
                 }
@@ -657,6 +782,13 @@ impl MathRun {
                     write_run_properties(writer, &self.properties, emission)?;
                     modeled += 1;
                     write_raw_slot(writer, &self.preservation, modeled)?;
+                }
+                if emit_w_rpr {
+                    write_word_rpr(writer, self.r_pr.as_ref(), had_w_rpr, emission)?;
+                    if had_w_rpr {
+                        modeled += 1;
+                        write_raw_slot(writer, &self.preservation, modeled)?;
+                    }
                 }
                 write_math_text(writer, &self.text, &self.preservation, emission)?;
                 modeled += 1;
@@ -710,11 +842,12 @@ impl FractionType {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct MathFraction {
     pub fraction_type: FractionType,
     pub numerator: MathArgument,
     pub denominator: MathArgument,
+    pub ctrl_pr: Option<CT_RPr>,
     preservation: Preservation,
 }
 
@@ -724,6 +857,7 @@ impl MathFraction {
             fraction_type: FractionType::Bar,
             numerator,
             denominator,
+            ctrl_pr: None,
             preservation: Preservation::default(),
         }
     }
@@ -733,6 +867,7 @@ impl MathFraction {
         let mut fraction_type = FractionType::Bar;
         let mut numerator = MathArgument::default();
         let mut denominator = MathArgument::default();
+        let mut ctrl_pr = None;
         let mut modeled = 0usize;
         for child in parsed.children {
             match math_local_name(&child, &parsed.bindings)?.as_deref() {
@@ -742,6 +877,7 @@ impl MathFraction {
                     {
                         fraction_type = FractionType::parse(&value).unwrap_or_default();
                     }
+                    ctrl_pr = child_ctrl_pr(&child, &parsed.bindings)?;
                     preserve_modeled_child(
                         &mut parsed.preservation,
                         "fPr",
@@ -765,6 +901,7 @@ impl MathFraction {
             fraction_type,
             numerator,
             denominator,
+            ctrl_pr,
             preservation: parsed.preservation,
         })
     }
@@ -783,6 +920,7 @@ impl MathFraction {
                     writer,
                     "fPr",
                     &[Property::text("type", self.fraction_type.as_str())],
+                    self.ctrl_pr.as_ref(),
                     &self.preservation,
                     true,
                     emission,
@@ -800,11 +938,12 @@ impl MathFraction {
 }
 
 /// Base and one script argument, used for subscript and superscript forms.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct MathScript {
     pub base: MathArgument,
     pub script: MathArgument,
     pub alignment: Option<bool>,
+    pub ctrl_pr: Option<CT_RPr>,
     preservation: Preservation,
 }
 
@@ -814,6 +953,7 @@ impl MathScript {
             base,
             script,
             alignment: None,
+            ctrl_pr: None,
             preservation: Preservation::default(),
         }
     }
@@ -826,11 +966,13 @@ impl MathScript {
         let mut base = MathArgument::default();
         let mut script = MathArgument::default();
         let mut alignment = None;
+        let mut ctrl_pr = None;
         let mut modeled = 0usize;
         for child in parsed.children {
             match math_local_name(&child, &parsed.bindings)?.as_deref() {
                 Some(local) if local == property_tag && modeled == 0 => {
                     alignment = child_on_off_value(&child, &parsed.bindings, "alnScr")?;
+                    ctrl_pr = child_ctrl_pr(&child, &parsed.bindings)?;
                     preserve_modeled_child(
                         &mut parsed.preservation,
                         property_tag,
@@ -854,6 +996,7 @@ impl MathScript {
             base,
             script,
             alignment,
+            ctrl_pr,
             preservation: parsed.preservation,
         })
     }
@@ -877,11 +1020,13 @@ impl MathScript {
                     .into_iter()
                     .collect::<Vec<_>>();
                 let emit_properties = self.alignment.is_some()
+                    || self.ctrl_pr.as_ref().is_some_and(|rpr| !rpr.is_empty())
                     || has_preserved_modeled_child(&self.preservation, property_tag);
                 let mut modeled = write_leading_property_container(
                     writer,
                     property_tag,
                     &properties,
+                    self.ctrl_pr.as_ref(),
                     &self.preservation,
                     emit_properties,
                     emission,
@@ -898,12 +1043,13 @@ impl MathScript {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct MathSubSuperscript {
     pub base: MathArgument,
     pub subscript: MathArgument,
     pub superscript: MathArgument,
     pub alignment: Option<bool>,
+    pub ctrl_pr: Option<CT_RPr>,
     preservation: Preservation,
 }
 
@@ -914,6 +1060,7 @@ impl MathSubSuperscript {
             subscript,
             superscript,
             alignment: None,
+            ctrl_pr: None,
             preservation: Preservation::default(),
         }
     }
@@ -924,7 +1071,8 @@ impl MathSubSuperscript {
             subscript: value.1,
             superscript: value.2,
             alignment: value.3,
-            preservation: value.4,
+            ctrl_pr: value.4,
+            preservation: value.5,
         })
     }
 
@@ -941,6 +1089,7 @@ impl MathSubSuperscript {
             &self.subscript,
             &self.superscript,
             self.alignment,
+            self.ctrl_pr.as_ref(),
             &self.preservation,
             false,
             emission,
@@ -948,12 +1097,13 @@ impl MathSubSuperscript {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct MathPreSubSuperscript {
     pub base: MathArgument,
     pub subscript: MathArgument,
     pub superscript: MathArgument,
     pub alignment: Option<bool>,
+    pub ctrl_pr: Option<CT_RPr>,
     preservation: Preservation,
 }
 
@@ -964,6 +1114,7 @@ impl MathPreSubSuperscript {
             subscript,
             superscript,
             alignment: None,
+            ctrl_pr: None,
             preservation: Preservation::default(),
         }
     }
@@ -974,7 +1125,8 @@ impl MathPreSubSuperscript {
             subscript: value.1,
             superscript: value.2,
             alignment: value.3,
-            preservation: value.4,
+            ctrl_pr: value.4,
+            preservation: value.5,
         })
     }
 
@@ -991,6 +1143,7 @@ impl MathPreSubSuperscript {
             &self.subscript,
             &self.superscript,
             self.alignment,
+            self.ctrl_pr.as_ref(),
             &self.preservation,
             true,
             emission,
@@ -1003,6 +1156,7 @@ type ThreeArgumentScript = (
     MathArgument,
     MathArgument,
     Option<bool>,
+    Option<CT_RPr>,
     Preservation,
 );
 
@@ -1017,11 +1171,13 @@ fn parse_three_argument_script(
     let mut subscript = MathArgument::default();
     let mut superscript = MathArgument::default();
     let mut alignment = None;
+    let mut ctrl_pr = None;
     let mut modeled = 0usize;
     for child in parsed.children {
         match math_local_name(&child, &parsed.bindings)?.as_deref() {
             Some(local) if local == property_tag && modeled == 0 => {
                 alignment = child_on_off_value(&child, &parsed.bindings, "alnScr")?;
+                ctrl_pr = child_ctrl_pr(&child, &parsed.bindings)?;
                 preserve_modeled_child(
                     &mut parsed.preservation,
                     property_tag,
@@ -1045,7 +1201,14 @@ fn parse_three_argument_script(
             _ => parsed.preservation.raw_children.push((modeled, child)),
         }
     }
-    Ok((base, subscript, superscript, alignment, parsed.preservation))
+    Ok((
+        base,
+        subscript,
+        superscript,
+        alignment,
+        ctrl_pr,
+        parsed.preservation,
+    ))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1057,6 +1220,7 @@ fn write_three_argument_script<W: Write>(
     subscript: &MathArgument,
     superscript: &MathArgument,
     alignment: Option<bool>,
+    ctrl_pr: Option<&CT_RPr>,
     preservation: &Preservation,
     pre: bool,
     emission: Option<&crate::text::FieldXmlEmission>,
@@ -1070,12 +1234,14 @@ fn write_three_argument_script<W: Write>(
                 .map(|value| Property::boolean("alnScr", value))
                 .into_iter()
                 .collect::<Vec<_>>();
-            let emit_properties =
-                alignment.is_some() || has_preserved_modeled_child(preservation, property_tag);
+            let emit_properties = alignment.is_some()
+                || ctrl_pr.is_some_and(|rpr| !rpr.is_empty())
+                || has_preserved_modeled_child(preservation, property_tag);
             let mut modeled = write_leading_property_container(
                 writer,
                 property_tag,
                 &properties,
+                ctrl_pr,
                 preservation,
                 emit_properties,
                 emission,
@@ -1104,11 +1270,12 @@ fn write_three_argument_script<W: Write>(
     )
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct MathRadical {
     pub degree: MathArgument,
     pub base: MathArgument,
     pub hide_degree: bool,
+    pub ctrl_pr: Option<CT_RPr>,
     degree_present: bool,
     preservation: Preservation,
 }
@@ -1119,6 +1286,7 @@ impl MathRadical {
             degree: MathArgument::default(),
             base,
             hide_degree: true,
+            ctrl_pr: None,
             // Emit an explicit empty degree for authored square roots. Office
             // consumers otherwise may consume the radicand as the degree.
             degree_present: true,
@@ -1131,6 +1299,7 @@ impl MathRadical {
             degree,
             base,
             hide_degree: false,
+            ctrl_pr: None,
             degree_present: true,
             preservation: Preservation::default(),
         }
@@ -1141,6 +1310,7 @@ impl MathRadical {
         let mut degree = MathArgument::default();
         let mut base = MathArgument::default();
         let mut hide_degree = false;
+        let mut ctrl_pr = None;
         let mut degree_present = false;
         let mut modeled = 0usize;
         for child in parsed.children {
@@ -1148,6 +1318,7 @@ impl MathRadical {
                 Some("radPr") if modeled == 0 => {
                     hide_degree =
                         child_on_off_value(&child, &parsed.bindings, "degHide")?.unwrap_or(false);
+                    ctrl_pr = child_ctrl_pr(&child, &parsed.bindings)?;
                     preserve_modeled_child(
                         &mut parsed.preservation,
                         "radPr",
@@ -1172,6 +1343,7 @@ impl MathRadical {
             degree,
             base,
             hide_degree,
+            ctrl_pr,
             degree_present,
             preservation: parsed.preservation,
         })
@@ -1191,6 +1363,7 @@ impl MathRadical {
                     writer,
                     "radPr",
                     &[Property::boolean("degHide", self.hide_degree)],
+                    self.ctrl_pr.as_ref(),
                     &self.preservation,
                     true,
                     emission,
@@ -1277,6 +1450,7 @@ impl MathParagraphProperties {
             writer,
             "oMathParaPr",
             &properties,
+            None,
             &self.preservation,
             emission,
         )
@@ -1316,7 +1490,7 @@ pub struct MathMatrixProperties {
     pub column_spacing: Option<u32>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct MathMatrixRow {
     pub cells: Vec<MathArgument>,
     preservation: Preservation,
@@ -1331,10 +1505,11 @@ impl MathMatrixRow {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct MathMatrix {
     pub properties: MathMatrixProperties,
     pub rows: Vec<MathMatrixRow>,
+    pub ctrl_pr: Option<CT_RPr>,
     preservation: Preservation,
 }
 
@@ -1350,6 +1525,7 @@ impl MathMatrix {
         let mut parsed = parse_element(raw, inherited)?;
         let mut properties = MathMatrixProperties::default();
         let mut rows = Vec::new();
+        let mut ctrl_pr = None;
         let mut modeled = 0usize;
         for child in parsed.children {
             match math_local_name(&child, &parsed.bindings)?.as_deref() {
@@ -1363,6 +1539,7 @@ impl MathMatrix {
                     properties.column_spacing =
                         child_property_value(&child, &parsed.bindings, "mPr", "cSp")?
                             .and_then(|value| value.parse().ok());
+                    ctrl_pr = child_ctrl_pr(&child, &parsed.bindings)?;
                     preserve_modeled_child(
                         &mut parsed.preservation,
                         "mPr",
@@ -1381,6 +1558,7 @@ impl MathMatrix {
         Ok(Self {
             properties,
             rows,
+            ctrl_pr,
             preservation: parsed.preservation,
         })
     }
@@ -1415,11 +1593,13 @@ impl MathMatrix {
                 .flatten()
                 .collect::<Vec<_>>();
                 let emit_properties = !properties.is_empty()
+                    || self.ctrl_pr.as_ref().is_some_and(|rpr| !rpr.is_empty())
                     || has_preserved_modeled_child(&self.preservation, "mPr");
                 let mut modeled = write_leading_property_container(
                     writer,
                     "mPr",
                     &properties,
+                    self.ctrl_pr.as_ref(),
                     &self.preservation,
                     emit_properties,
                     emission,
@@ -1465,10 +1645,11 @@ fn parse_matrix_row(raw: &[u8], inherited: &[(String, String)]) -> Result<MathMa
     })
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct MathLimit {
     pub base: MathArgument,
     pub limit: MathArgument,
+    pub ctrl_pr: Option<CT_RPr>,
     preservation: Preservation,
 }
 
@@ -1477,6 +1658,7 @@ impl MathLimit {
         Self {
             base,
             limit,
+            ctrl_pr: None,
             preservation: Preservation::default(),
         }
     }
@@ -1485,10 +1667,12 @@ impl MathLimit {
         let mut parsed = parse_element(raw, inherited)?;
         let mut base = MathArgument::default();
         let mut limit = MathArgument::default();
+        let mut ctrl_pr = None;
         let mut modeled = 0usize;
         for child in parsed.children {
             match math_local_name(&child, &parsed.bindings)?.as_deref() {
                 Some(property @ ("limLowPr" | "limUppPr")) if modeled == 0 => {
+                    ctrl_pr = child_ctrl_pr(&child, &parsed.bindings)?;
                     preserve_modeled_child(
                         &mut parsed.preservation,
                         property,
@@ -1511,6 +1695,7 @@ impl MathLimit {
         Ok(Self {
             base,
             limit,
+            ctrl_pr,
             preservation: parsed.preservation,
         })
     }
@@ -1531,19 +1716,17 @@ impl MathLimit {
                 } else {
                     "limUppPr"
                 };
-                let mut modeled = 0usize;
-                write_raw_slot(writer, &self.preservation, modeled)?;
-                if has_preserved_modeled_child(&self.preservation, property_tag) {
-                    write_property_container_from_parent(
-                        writer,
-                        property_tag,
-                        &[],
-                        &self.preservation,
-                        emission,
-                    )?;
-                    modeled += 1;
-                    write_raw_slot(writer, &self.preservation, modeled)?;
-                }
+                let emit_properties = self.ctrl_pr.as_ref().is_some_and(|rpr| !rpr.is_empty())
+                    || has_preserved_modeled_child(&self.preservation, property_tag);
+                let mut modeled = write_leading_property_container(
+                    writer,
+                    property_tag,
+                    &[],
+                    self.ctrl_pr.as_ref(),
+                    &self.preservation,
+                    emit_properties,
+                    emission,
+                )?;
                 self.base.write_xml_in(writer, "e", emission)?;
                 modeled += 1;
                 write_raw_slot(writer, &self.preservation, modeled)?;
@@ -1578,7 +1761,7 @@ impl LimitLocation {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct MathNary {
     pub character: String,
     pub base: MathArgument,
@@ -1588,6 +1771,7 @@ pub struct MathNary {
     pub hide_superscript: bool,
     pub grow: Option<bool>,
     pub limit_location: Option<LimitLocation>,
+    pub ctrl_pr: Option<CT_RPr>,
     subscript_present: bool,
     superscript_present: bool,
     preservation: Preservation,
@@ -1604,6 +1788,7 @@ impl MathNary {
             hide_superscript: true,
             grow: None,
             limit_location: None,
+            ctrl_pr: None,
             subscript_present: false,
             superscript_present: false,
             preservation: Preservation::default(),
@@ -1630,6 +1815,7 @@ impl MathNary {
                     value.limit_location =
                         child_property_value(&child, &parsed.bindings, "naryPr", "limLoc")?
                             .and_then(|value| LimitLocation::parse(&value));
+                    value.ctrl_pr = child_ctrl_pr(&child, &parsed.bindings)?;
                     preserve_modeled_child(
                         &mut parsed.preservation,
                         "naryPr",
@@ -1687,6 +1873,7 @@ impl MathNary {
                     writer,
                     "naryPr",
                     &properties,
+                    self.ctrl_pr.as_ref(),
                     &self.preservation,
                     true,
                     emission,
@@ -1721,13 +1908,14 @@ impl MathNary {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct MathDelimiter {
     pub begin_character: String,
     pub end_character: String,
     pub separator_character: String,
     pub grow: Option<bool>,
     pub arguments: Vec<MathArgument>,
+    pub ctrl_pr: Option<CT_RPr>,
     preservation: Preservation,
 }
 
@@ -1743,6 +1931,7 @@ impl MathDelimiter {
             separator_character: "|".to_owned(),
             grow: None,
             arguments,
+            ctrl_pr: None,
             preservation: Preservation::default(),
         }
     }
@@ -1764,6 +1953,7 @@ impl MathDelimiter {
                         child_property_value(&child, &parsed.bindings, "dPr", "sepChr")?
                             .unwrap_or(value.separator_character);
                     value.grow = child_on_off_value(&child, &parsed.bindings, "grow")?;
+                    value.ctrl_pr = child_ctrl_pr(&child, &parsed.bindings)?;
                     preserve_modeled_child(
                         &mut parsed.preservation,
                         "dPr",
@@ -1820,6 +2010,7 @@ impl MathDelimiter {
                     writer,
                     "dPr",
                     &properties,
+                    self.ctrl_pr.as_ref(),
                     &self.preservation,
                     true,
                     emission,
@@ -1836,10 +2027,11 @@ impl MathDelimiter {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct MathAccent {
     pub character: String,
     pub base: MathArgument,
+    pub ctrl_pr: Option<CT_RPr>,
     preservation: Preservation,
 }
 
@@ -1848,6 +2040,7 @@ impl MathAccent {
         Self {
             character: character.into(),
             base,
+            ctrl_pr: None,
             preservation: Preservation::default(),
         }
     }
@@ -1856,12 +2049,14 @@ impl MathAccent {
         let mut parsed = parse_element(raw, inherited)?;
         let mut character = "̂".to_owned();
         let mut base = MathArgument::default();
+        let mut ctrl_pr = None;
         let mut modeled = 0usize;
         for child in parsed.children {
             match math_local_name(&child, &parsed.bindings)?.as_deref() {
                 Some("accPr") if modeled == 0 => {
                     character = child_property_value(&child, &parsed.bindings, "accPr", "chr")?
                         .unwrap_or(character);
+                    ctrl_pr = child_ctrl_pr(&child, &parsed.bindings)?;
                     preserve_modeled_child(
                         &mut parsed.preservation,
                         "accPr",
@@ -1880,6 +2075,7 @@ impl MathAccent {
         Ok(Self {
             character,
             base,
+            ctrl_pr,
             preservation: parsed.preservation,
         })
     }
@@ -1903,6 +2099,7 @@ impl MathAccent {
                     writer,
                     "accPr",
                     &[Property::text("chr", &self.character)],
+                    self.ctrl_pr.as_ref(),
                     &self.preservation,
                     true,
                     emission,
@@ -1942,10 +2139,11 @@ impl BarPosition {
 }
 
 /// `m:bar`: a horizontal rule above or below its base (`\overline`, `\underline`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct MathBar {
     pub position: BarPosition,
     pub base: MathArgument,
+    pub ctrl_pr: Option<CT_RPr>,
     preservation: Preservation,
 }
 
@@ -1954,6 +2152,7 @@ impl MathBar {
         Self {
             position,
             base,
+            ctrl_pr: None,
             preservation: Preservation::default(),
         }
     }
@@ -1962,6 +2161,7 @@ impl MathBar {
         let mut parsed = parse_element(raw, inherited)?;
         let mut position = BarPosition::default();
         let mut base = MathArgument::default();
+        let mut ctrl_pr = None;
         let mut modeled = 0usize;
         for child in parsed.children {
             match math_local_name(&child, &parsed.bindings)?.as_deref() {
@@ -1969,6 +2169,7 @@ impl MathBar {
                     position = child_property_value(&child, &parsed.bindings, "barPr", "pos")?
                         .and_then(|value| BarPosition::parse(&value))
                         .unwrap_or_default();
+                    ctrl_pr = child_ctrl_pr(&child, &parsed.bindings)?;
                     preserve_modeled_child(
                         &mut parsed.preservation,
                         "barPr",
@@ -1987,6 +2188,7 @@ impl MathBar {
         Ok(Self {
             position,
             base,
+            ctrl_pr,
             preservation: parsed.preservation,
         })
     }
@@ -2005,6 +2207,7 @@ impl MathBar {
                     writer,
                     "barPr",
                     &[Property::text("pos", self.position.as_str())],
+                    self.ctrl_pr.as_ref(),
                     &self.preservation,
                     true,
                     emission,
@@ -2019,9 +2222,10 @@ impl MathBar {
 }
 
 /// `m:borderBox`: a rectangular outline around its base (`\boxed`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct MathBorderBox {
     pub base: MathArgument,
+    pub ctrl_pr: Option<CT_RPr>,
     preservation: Preservation,
 }
 
@@ -2029,6 +2233,7 @@ impl MathBorderBox {
     pub fn new(base: MathArgument) -> Self {
         Self {
             base,
+            ctrl_pr: None,
             preservation: Preservation::default(),
         }
     }
@@ -2036,10 +2241,12 @@ impl MathBorderBox {
     fn from_raw(raw: &[u8], inherited: &[(String, String)]) -> Result<Self> {
         let mut parsed = parse_element(raw, inherited)?;
         let mut base = MathArgument::default();
+        let mut ctrl_pr = None;
         let mut modeled = 0usize;
         for child in parsed.children {
             match math_local_name(&child, &parsed.bindings)?.as_deref() {
                 Some("borderBoxPr") if modeled == 0 => {
+                    ctrl_pr = child_ctrl_pr(&child, &parsed.bindings)?;
                     preserve_modeled_child(
                         &mut parsed.preservation,
                         "borderBoxPr",
@@ -2057,6 +2264,7 @@ impl MathBorderBox {
         }
         Ok(Self {
             base,
+            ctrl_pr,
             preservation: parsed.preservation,
         })
     }
@@ -2075,6 +2283,7 @@ impl MathBorderBox {
                     writer,
                     "borderBoxPr",
                     &[],
+                    self.ctrl_pr.as_ref(),
                     &self.preservation,
                     true,
                     emission,
@@ -2263,6 +2472,7 @@ impl MathProperties {
             writer,
             "mathPr",
             &properties,
+            None,
             &self.preservation,
             emission,
         )
@@ -2385,6 +2595,7 @@ fn write_run_properties<W: Write>(
         writer,
         "rPr",
         &properties,
+        None,
         &value.preservation,
         emission,
     )
@@ -2443,12 +2654,14 @@ fn write_property_container<W: Write>(
     writer: &mut Writer<W>,
     tag: &str,
     properties: &[Property<'_>],
+    ctrl_pr: Option<&CT_RPr>,
     emission: Option<&crate::text::FieldXmlEmission>,
 ) -> Result<()> {
     write_property_container_with_preservation(
         writer,
         tag,
         properties,
+        ctrl_pr,
         &Preservation::default(),
         emission,
     )
@@ -2520,6 +2733,9 @@ fn property_preservation_has_unsupported_content(
 ) -> bool {
     preservation_has_unsupported_content(preservation)
         || preservation.modeled_children.iter().any(|child| {
+            if child.name == "ctrlPr" {
+                return ctrl_pr_has_unsupported_content(&child.raw, &child.bindings);
+            }
             parse_element(&child.raw, &child.bindings).map_or(true, |parsed| {
                 let modeled_attribute = property_modeled_attribute(container, &child.name);
                 parsed.preservation.attributes.iter().any(|(name, _)| {
@@ -2534,6 +2750,32 @@ fn property_preservation_has_unsupported_content(
                 }) || !parsed.children.is_empty()
             })
         })
+}
+
+fn ctrl_pr_has_unsupported_content(raw: &[u8], inherited: &[(String, String)]) -> bool {
+    parse_element(raw, inherited).map_or(true, |parsed| {
+        if parsed
+            .preservation
+            .attributes
+            .iter()
+            .any(|(name, _)| name != "xmlns" && !name.starts_with("xmlns:"))
+        {
+            return true;
+        }
+        let mut rpr_count = 0usize;
+        for child in &parsed.children {
+            match word_local_name(child, &parsed.bindings) {
+                Ok(Some(local)) if local == "rPr" => {
+                    rpr_count += 1;
+                    if rpr_count > 1 {
+                        return true;
+                    }
+                }
+                _ => return true,
+            }
+        }
+        false
+    })
 }
 
 fn property_container_has_unsupported_content(preservation: &Preservation, tag: &str) -> bool {
@@ -2615,6 +2857,7 @@ fn write_leading_property_container<W: Write>(
     writer: &mut Writer<W>,
     tag: &str,
     properties: &[Property<'_>],
+    ctrl_pr: Option<&CT_RPr>,
     preservation: &Preservation,
     emit: bool,
     emission: Option<&crate::text::FieldXmlEmission>,
@@ -2623,6 +2866,7 @@ fn write_leading_property_container<W: Write>(
         writer,
         tag,
         properties,
+        ctrl_pr,
         preservation,
         emit,
         emission,
@@ -2635,6 +2879,7 @@ fn write_leading_property_container_before_raw<W: Write>(
     writer: &mut Writer<W>,
     tag: &str,
     properties: &[Property<'_>],
+    ctrl_pr: Option<&CT_RPr>,
     preservation: &Preservation,
     emit: bool,
     emission: Option<&crate::text::FieldXmlEmission>,
@@ -2642,11 +2887,25 @@ fn write_leading_property_container_before_raw<W: Write>(
     let existed_in_source = has_preserved_modeled_child(preservation, tag);
     if emit && existed_in_source {
         write_raw_slot(writer, preservation, 0)?;
-        write_property_container_from_parent(writer, tag, properties, preservation, emission)?;
+        write_property_container_from_parent(
+            writer,
+            tag,
+            properties,
+            ctrl_pr,
+            preservation,
+            emission,
+        )?;
         Ok(1)
     } else {
         if emit {
-            write_property_container_from_parent(writer, tag, properties, preservation, emission)?;
+            write_property_container_from_parent(
+                writer,
+                tag,
+                properties,
+                ctrl_pr,
+                preservation,
+                emission,
+            )?;
         }
         Ok(0)
     }
@@ -2656,6 +2915,7 @@ fn write_property_container_from_parent<W: Write>(
     writer: &mut Writer<W>,
     tag: &str,
     properties: &[Property<'_>],
+    ctrl_pr: Option<&CT_RPr>,
     parent: &Preservation,
     emission: Option<&crate::text::FieldXmlEmission>,
 ) -> Result<()> {
@@ -2664,7 +2924,7 @@ fn write_property_container_from_parent<W: Write>(
         .iter()
         .find(|child| child.name == tag)
     else {
-        return write_property_container(writer, tag, properties, emission);
+        return write_property_container(writer, tag, properties, ctrl_pr, emission);
     };
     let preservation = preserve_property_container(
         &source.raw,
@@ -2672,19 +2932,32 @@ fn write_property_container_from_parent<W: Write>(
         tag,
         supported_properties(tag),
     )?;
-    write_property_container_with_preservation(writer, tag, properties, &preservation, emission)
+    write_property_container_with_preservation(
+        writer,
+        tag,
+        properties,
+        ctrl_pr,
+        &preservation,
+        emission,
+    )
 }
 
 fn write_property_container_with_preservation<W: Write>(
     writer: &mut Writer<W>,
     tag: &str,
     properties: &[Property<'_>],
+    ctrl_pr: Option<&CT_RPr>,
     preservation: &Preservation,
     emission: Option<&crate::text::FieldXmlEmission>,
 ) -> Result<()> {
     let declare_math = tag == "mathPr";
     let start = math_start(tag, preservation, declare_math, emission)?;
     start.write(writer, false)?;
+    let preserved_ctrl_pr = preservation
+        .modeled_children
+        .iter()
+        .find(|child| child.name == "ctrlPr");
+    let emit_ctrl_pr = ctrl_pr.is_some_and(|rpr| !rpr.is_empty()) || preserved_ctrl_pr.is_some();
     let result = if preservation.property_raw_children.is_empty() {
         (|| {
             write_raw_slot(writer, preservation, 0)?;
@@ -2694,41 +2967,64 @@ fn write_property_container_with_preservation<W: Write>(
                     write_raw_slot(writer, preservation, index + 1)?;
                 }
             }
+            if emit_ctrl_pr {
+                write_ctrl_pr(writer, ctrl_pr, preserved_ctrl_pr, emission)?;
+            }
             write_raw_tail(writer, preservation, properties.len())
         })()
     } else {
+        enum PropertyEmission<'a> {
+            Leaf(&'a Property<'a>),
+            CtrlPr,
+            Raw(&'a [u8]),
+        }
         let full_order = full_property_order(tag);
         let mut emissions = preservation
             .property_raw_children
             .iter()
             .enumerate()
-            .map(|(source_order, (key, raw))| (*key, source_order, None, Some(raw)))
+            .map(|(source_order, (key, raw))| (*key, source_order, PropertyEmission::Raw(raw)))
             .collect::<Vec<_>>();
         emissions.extend(properties.iter().enumerate().map(|(index, property)| {
             let rank = full_order
                 .iter()
                 .position(|name| *name == property.name)
                 .unwrap_or(full_order.len());
-            (rank * 3 + 1, index, Some(property), None)
+            (rank * 3 + 1, index, PropertyEmission::Leaf(property))
         }));
-        emissions.sort_by_key(|(key, source_order, _, _)| (*key, *source_order));
-        for (_, _, property, raw) in emissions {
-            if let Some(source) = preservation
-                .modeled_children
+        if emit_ctrl_pr {
+            let rank = full_order
                 .iter()
-                .find(|child| property.is_some_and(|property| child.name == property.name))
-            {
-                write_property_leaf(
-                    writer,
-                    property.expect("source requires a property"),
-                    &source.raw,
-                    &source.bindings,
-                    emission,
-                )?;
-            } else if let Some(property) = property {
-                write_new_property(writer, property, emission)?;
-            } else if let Some(raw) = raw {
-                writer.get_mut().write_all(raw)?;
+                .position(|name| *name == "ctrlPr")
+                .unwrap_or(full_order.len());
+            emissions.push((rank * 3 + 1, properties.len(), PropertyEmission::CtrlPr));
+        }
+        emissions.sort_by_key(|(key, source_order, _)| (*key, *source_order));
+        for (_, _, item) in emissions {
+            match item {
+                PropertyEmission::Leaf(property) => {
+                    if let Some(source) = preservation
+                        .modeled_children
+                        .iter()
+                        .find(|child| child.name == property.name)
+                    {
+                        write_property_leaf(
+                            writer,
+                            property,
+                            &source.raw,
+                            &source.bindings,
+                            emission,
+                        )?;
+                    } else {
+                        write_new_property(writer, property, emission)?;
+                    }
+                }
+                PropertyEmission::CtrlPr => {
+                    write_ctrl_pr(writer, ctrl_pr, preserved_ctrl_pr, emission)?;
+                }
+                PropertyEmission::Raw(raw) => {
+                    writer.get_mut().write_all(raw)?;
+                }
             }
         }
         Ok(())
@@ -2822,15 +3118,16 @@ fn write_raw_tail<W: Write>(
 fn supported_properties(tag: &str) -> &'static [&'static str] {
     match tag {
         "rPr" => &["lit", "nor", "scr", "sty", "brk"],
-        "fPr" => &["type"],
-        "sSubPr" | "sSupPr" | "sSubSupPr" | "sPrePr" => &["alnScr"],
-        "radPr" => &["degHide"],
-        "mPr" => &["baseJc", "rSp", "cSp"],
-        "limLowPr" | "limUppPr" => &[],
-        "naryPr" => &["chr", "limLoc", "grow", "subHide", "supHide"],
-        "dPr" => &["begChr", "sepChr", "endChr", "grow"],
-        "accPr" => &["chr"],
-        "barPr" => &["pos"],
+        "fPr" => &["type", "ctrlPr"],
+        "sSubPr" | "sSupPr" | "sSubSupPr" | "sPrePr" => &["alnScr", "ctrlPr"],
+        "radPr" => &["degHide", "ctrlPr"],
+        "mPr" => &["baseJc", "rSp", "cSp", "ctrlPr"],
+        "limLowPr" | "limUppPr" => &["ctrlPr"],
+        "naryPr" => &["chr", "limLoc", "grow", "subHide", "supHide", "ctrlPr"],
+        "dPr" => &["begChr", "sepChr", "endChr", "grow", "ctrlPr"],
+        "accPr" => &["chr", "ctrlPr"],
+        "barPr" => &["pos", "ctrlPr"],
+        "borderBoxPr" => &["ctrlPr"],
         "oMathParaPr" => &["jc"],
         "mathPr" => &[
             "mathFont",
@@ -2893,7 +3190,17 @@ fn full_property_order(tag: &str) -> &'static [&'static str] {
         "dPr" => &["begChr", "sepChr", "endChr", "grow", "shp", "ctrlPr"],
         "accPr" => &["chr", "ctrlPr"],
         "barPr" => &["pos", "ctrlPr"],
-        "borderBoxPr" => &["ctrlPr"],
+        "borderBoxPr" => &[
+            "hideTop",
+            "hideBot",
+            "hideLeft",
+            "hideRight",
+            "strikeH",
+            "strikeV",
+            "strikeBLTR",
+            "strikeTLBR",
+            "ctrlPr",
+        ],
         "oMathParaPr" => &["jc"],
         "mathPr" => &[
             "mathFont",
@@ -3195,8 +3502,39 @@ fn valid_expression_shape(raw: &[u8], inherited: &[(String, String)]) -> Result<
         .collect::<Vec<_>>();
     let valid = match root.as_str() {
         "r" => {
-            let text_start = usize::from(sequence.first().is_some_and(|value| value == "rPr"));
-            sequence.len() == text_start + 1 && sequence[text_start] == "t"
+            let mut stage = 0u8;
+            let mut ok = true;
+            for child in &parsed.children {
+                match math_local_name(child, &parsed.bindings)?.as_deref() {
+                    Some("rPr") => {
+                        if stage == 0 {
+                            stage = 1;
+                        } else {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    Some("t") => {
+                        if stage <= 2 {
+                            stage = 3;
+                        } else {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    _ => {
+                        if word_local_name(child, &parsed.bindings)?.as_deref() == Some("rPr") {
+                            if stage <= 1 {
+                                stage = 2;
+                            } else {
+                                ok = false;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            ok && stage == 3
         }
         "f" => sequence_matches(&sequence, "fPr", &["num", "den"]),
         "sSub" => sequence_matches(&sequence, "sSubPr", &["e", "sub"]),
@@ -3291,6 +3629,9 @@ fn property_leaf_is_valid(
     raw: &[u8],
     inherited: &[(String, String)],
 ) -> Result<bool> {
+    if property == "ctrlPr" {
+        return Ok(true);
+    }
     let modeled_attribute = property_modeled_attribute(container, property);
     if root_has_ambiguous_modeled_attribute(raw, inherited, modeled_attribute)? {
         return Ok(false);
@@ -3621,6 +3962,189 @@ fn math_local_name(raw: &[u8], inherited: &[(String, String)]) -> Result<Option<
     Ok(root_name(raw, inherited)?.and_then(|(namespace, local)| {
         (namespace == M_NS).then(|| String::from_utf8_lossy(&local).into_owned())
     }))
+}
+
+fn word_prefixes_from_bindings(bindings: &[(String, String)]) -> Vec<String> {
+    let mut prefixes = Vec::new();
+    let mut w_bound = false;
+    for (prefix, namespace) in bindings.iter().rev() {
+        if prefix == "w" {
+            w_bound = true;
+        }
+        if namespace == W_NS && !prefixes.iter().any(|candidate| candidate == prefix) {
+            prefixes.push(prefix.clone());
+        }
+    }
+    // Standalone CT_OMath::from_xml() has no enclosing <w:document xmlns:w="...">;
+    // treat unbound `w:` as WordprocessingML unless `w` was explicitly shadowed.
+    if !w_bound && !prefixes.iter().any(|candidate| candidate == "w") {
+        prefixes.push("w".to_owned());
+    }
+    prefixes
+}
+
+fn word_local_name(raw: &[u8], inherited: &[(String, String)]) -> Result<Option<String>> {
+    let mut reader = Reader::from_reader(raw);
+    let mut bindings = inherited.to_vec();
+    let mut buffer = Vec::new();
+    loop {
+        match reader.read_event_into(&mut buffer)? {
+            Event::Start(element) | Event::Empty(element) => {
+                merge_bindings(&mut bindings, &element)?;
+                let name = element.name();
+                let name_bytes = name.as_ref();
+                let (prefix, local) = name_bytes
+                    .iter()
+                    .position(|byte| *byte == b':')
+                    .map_or((&b""[..], name_bytes), |at| {
+                        (&name_bytes[..at], &name_bytes[at + 1..])
+                    });
+                let prefix_str = match std::str::from_utf8(prefix) {
+                    Ok(value) => value,
+                    Err(_) => return Ok(None),
+                };
+                let prefixes = word_prefixes_from_bindings(&bindings);
+                return Ok(prefixes
+                    .iter()
+                    .any(|candidate| candidate == prefix_str)
+                    .then(|| String::from_utf8_lossy(local).into_owned()));
+            }
+            Event::Eof => return Ok(None),
+            _ => {}
+        }
+        buffer.clear();
+    }
+}
+
+fn parse_word_rpr(raw: &[u8], inherited: &[(String, String)]) -> Result<CT_RPr> {
+    let mut reader = Reader::from_reader(raw);
+    let mut buf = Vec::new();
+    let mut bindings = inherited.to_vec();
+    loop {
+        match reader.read_event_into(&mut buf)? {
+            Event::Empty(ref e) => {
+                merge_bindings(&mut bindings, e)?;
+                return Ok(CT_RPr::default());
+            }
+            Event::Start(ref e) => {
+                merge_bindings(&mut bindings, e)?;
+                let prefixes = word_prefixes_from_bindings(&bindings);
+                return CT_RPr::from_xml_with_prefixes_and_owner_bindings(
+                    &mut reader,
+                    &prefixes,
+                    &bindings,
+                );
+            }
+            Event::Eof => return Err(OxmlError::MissingElement("w:rPr".to_owned())),
+            _ => {}
+        }
+        buf.clear();
+    }
+}
+
+fn write_word_rpr<W: Write>(
+    writer: &mut Writer<W>,
+    r_pr: Option<&CT_RPr>,
+    had_empty_in_source: bool,
+    emission: Option<&crate::text::FieldXmlEmission>,
+) -> Result<()> {
+    if let Some(r_pr) = r_pr
+        && !r_pr.is_empty()
+    {
+        r_pr.write_xml_role(
+            writer,
+            None,
+            crate::text::XmlWriteRole::Publication,
+            None,
+            emission,
+        )?;
+    } else if had_empty_in_source {
+        let start = crate::text::FieldXmlStart::new("w:rPr", emission)?;
+        start.write(writer, true)?;
+    }
+    Ok(())
+}
+
+fn child_ctrl_pr(raw: &[u8], inherited: &[(String, String)]) -> Result<Option<CT_RPr>> {
+    let parsed = parse_element(raw, inherited)?;
+    for child in parsed.children {
+        if math_local_name(&child, &parsed.bindings)?.as_deref() == Some("ctrlPr") {
+            let ctrl = parse_element(&child, &parsed.bindings)?;
+            for grand in ctrl.children {
+                if word_local_name(&grand, &ctrl.bindings)?.as_deref() == Some("rPr") {
+                    return Ok(Some(parse_word_rpr(&grand, &ctrl.bindings)?));
+                }
+            }
+            return Ok(Some(CT_RPr::default()));
+        }
+    }
+    Ok(None)
+}
+
+fn write_ctrl_pr<W: Write>(
+    writer: &mut Writer<W>,
+    ctrl_pr: Option<&CT_RPr>,
+    preserved: Option<&PreservedChild>,
+    emission: Option<&crate::text::FieldXmlEmission>,
+) -> Result<()> {
+    if let Some(source) = preserved {
+        let parsed = parse_element(&source.raw, &source.bindings)?;
+        let start = math_start("ctrlPr", &parsed.preservation, false, emission)?;
+        let mut had_rpr = false;
+        let mut before_rpr = Vec::new();
+        let mut after_rpr = Vec::new();
+        for child in parsed.children {
+            if !had_rpr && word_local_name(&child, &parsed.bindings)?.as_deref() == Some("rPr") {
+                had_rpr = true;
+            } else if had_rpr {
+                after_rpr.push(child);
+            } else {
+                before_rpr.push(child);
+            }
+        }
+        let has_nonempty_rpr = ctrl_pr.is_some_and(|rpr| !rpr.is_empty());
+        if before_rpr.is_empty() && after_rpr.is_empty() && !has_nonempty_rpr && !had_rpr {
+            start.write(writer, true)?;
+            return Ok(());
+        }
+        start.write(writer, false)?;
+        for child in before_rpr {
+            writer.get_mut().write_all(&child)?;
+        }
+        write_word_rpr(writer, ctrl_pr, had_rpr, emission)?;
+        for child in after_rpr {
+            writer.get_mut().write_all(&child)?;
+        }
+        write_math_end(writer, "ctrlPr", emission)?;
+        return Ok(());
+    }
+    let Some(r_pr) = ctrl_pr.filter(|rpr| !rpr.is_empty()) else {
+        return Ok(());
+    };
+    let start = math_start("ctrlPr", &Preservation::default(), false, emission)?;
+    start.write(writer, false)?;
+    r_pr.write_xml_role(
+        writer,
+        None,
+        crate::text::XmlWriteRole::Publication,
+        None,
+        emission,
+    )?;
+    write_math_end(writer, "ctrlPr", emission)?;
+    Ok(())
+}
+
+fn merge_run_properties_defaults(slot: &mut Option<CT_RPr>, defaults: &CT_RPr) {
+    match slot {
+        Some(existing) => {
+            let mut merged = defaults.clone();
+            merged.merge_from(existing);
+            *existing = merged;
+        }
+        None => {
+            *slot = Some(defaults.clone());
+        }
+    }
 }
 
 fn require_root(raw: &[u8], inherited: &[(String, String)], expected: &[u8]) -> Result<()> {
@@ -4998,5 +5522,174 @@ mod tests {
             assert_eq!(run.text, "  ");
             assert!(String::from_utf8(saved).unwrap().contains("m:borderBox"));
         }
+    }
+
+    #[test]
+    fn math_run_w_rpr_serializes_in_schema_order_and_roundtrips() {
+        let mut run = MathRun::new("x");
+        run.properties.style = Some(MathStyle::Bold);
+        run.r_pr = Some(CT_RPr {
+            font_ascii: Some("Cambria Math".to_owned()),
+            font_hansi: Some("Cambria Math".to_owned()),
+            font_cs: Some("Cambria Math".to_owned()),
+            sz: Some(crate::units::HalfPoint(28)),
+            sz_cs: Some(crate::units::HalfPoint(28)),
+            color: Some("1F2933".to_owned()),
+            ..CT_RPr::default()
+        });
+        let equation = CT_OMath::new(vec![run.into()]);
+        assert!(!equation.has_unsupported_content());
+
+        let xml = equation.to_xml().unwrap();
+        let xml_str = String::from_utf8(xml.clone()).unwrap();
+        // ECMA-376 §22.1.2.87 CT_R child order: m:rPr, w:rPr, m:t
+        let m_rpr_pos = xml_str.find("<m:rPr>").expect("m:rPr");
+        let w_rpr_pos = xml_str.find("<w:rPr>").expect("w:rPr");
+        let m_t_pos = xml_str.find("<m:t>").expect("m:t");
+        assert!(m_rpr_pos < w_rpr_pos, "{xml_str}");
+        assert!(w_rpr_pos < m_t_pos, "{xml_str}");
+        assert!(xml_str.contains(r#"w:ascii="Cambria Math""#), "{xml_str}");
+        assert!(xml_str.contains(r#"<w:sz w:val="28"/>"#), "{xml_str}");
+        assert!(xml_str.contains(r#"<w:szCs w:val="28"/>"#), "{xml_str}");
+        assert!(xml_str.contains(r#"<w:color w:val="1F2933"/>"#), "{xml_str}");
+
+        let reparsed = CT_OMath::from_xml(&xml).unwrap();
+        assert!(!reparsed.has_unsupported_content());
+        let MathExpression::Run(reparsed_run) = &reparsed.expressions[0] else {
+            panic!("expected run");
+        };
+        let r_pr = reparsed_run.r_pr.as_ref().expect("reparsed w:rPr");
+        assert_eq!(r_pr.font_ascii.as_deref(), Some("Cambria Math"));
+        assert_eq!(r_pr.font_hansi.as_deref(), Some("Cambria Math"));
+        assert_eq!(r_pr.font_cs.as_deref(), Some("Cambria Math"));
+        assert_eq!(r_pr.sz, Some(crate::units::HalfPoint(28)));
+        assert_eq!(r_pr.sz_cs, Some(crate::units::HalfPoint(28)));
+        assert_eq!(r_pr.color.as_deref(), Some("1F2933"));
+
+        // Out-of-order w:rPr before m:rPr or after m:t remains opaque
+        for invalid in [
+            format!(
+                r#"<m:oMath xmlns:m="{M_NS}" xmlns:w="{W_NS}"><m:r><w:rPr><w:sz w:val="24"/></w:rPr><m:rPr/><m:t>x</m:t></m:r></m:oMath>"#
+            ),
+            format!(
+                r#"<m:oMath xmlns:m="{M_NS}" xmlns:w="{W_NS}"><m:r><m:t>x</m:t><w:rPr><w:sz w:val="24"/></w:rPr></m:r></m:oMath>"#
+            ),
+        ] {
+            let opaque = CT_OMath::from_xml(invalid.as_bytes()).unwrap();
+            assert!(opaque.expressions.is_empty());
+            assert!(opaque.has_unsupported_content());
+        }
+    }
+
+    #[test]
+    fn apply_run_properties_populates_all_runs_and_containers_without_clobbering() {
+        let mut equation = complete_corpus();
+        equation.expressions.push(MathExpression::Bar(MathBar::new(
+            BarPosition::Top,
+            MathArgument::text("z"),
+        )));
+        equation
+            .expressions
+            .push(MathExpression::BorderBox(MathBorderBox::new(
+                MathArgument::text("w"),
+            )));
+        // Pre-style the first run so we can verify existing bold/italic/color are preserved
+        if let MathExpression::Run(first) = &mut equation.expressions[0] {
+            first.r_pr = Some(CT_RPr {
+                bold: Some(true),
+                italic: Some(true),
+                color: Some("FF0000".to_owned()),
+                ..CT_RPr::default()
+            });
+        }
+
+        let defaults = CT_RPr {
+            font_ascii: Some("Cambria Math".to_owned()),
+            font_hansi: Some("Cambria Math".to_owned()),
+            font_cs: Some("Cambria Math".to_owned()),
+            sz: Some(crate::units::HalfPoint(28)),
+            sz_cs: Some(crate::units::HalfPoint(28)),
+            color: Some("1F2933".to_owned()),
+            ..CT_RPr::default()
+        };
+        let mut om = OfficeMath::Inline(equation);
+        om.apply_run_properties(&defaults);
+        assert!(!om.has_unsupported_content());
+
+        let xml = om.to_xml().unwrap();
+        let xml_str = String::from_utf8(xml.clone()).unwrap();
+
+        // Every container *Pr must contain <m:ctrlPr><w:rPr>...</w:rPr></m:ctrlPr> as last child
+        for pr_tag in [
+            "fPr",
+            "sSubPr",
+            "sSupPr",
+            "sSubSupPr",
+            "sPrePr",
+            "radPr",
+            "mPr",
+            "limLowPr",
+            "limUppPr",
+            "naryPr",
+            "dPr",
+            "accPr",
+            "barPr",
+            "borderBoxPr",
+        ] {
+            let open = format!("<m:{pr_tag}>");
+            let close = format!("</m:{pr_tag}>");
+            let start = xml_str
+                .find(&open)
+                .unwrap_or_else(|| panic!("missing {open} in {xml_str}"));
+            let end = start + xml_str[start..].find(&close).unwrap();
+            let slice = &xml_str[start..end];
+            assert!(
+                slice.ends_with("</m:ctrlPr>"),
+                "{pr_tag} should end with </m:ctrlPr>, got: {slice}"
+            );
+            assert!(
+                slice.contains(r#"<m:ctrlPr><w:rPr><w:rFonts w:ascii="Cambria Math""#),
+                "{pr_tag} ctrlPr missing Cambria Math: {slice}"
+            );
+            assert!(
+                slice.contains(r#"<w:sz w:val="28"/>"#),
+                "{pr_tag} ctrlPr missing sz: {slice}"
+            );
+        }
+
+        // Round-trip parse and verify non-clobbering + ctrl_pr preservation
+        let reparsed = CT_OMath::from_xml(&xml).unwrap();
+        assert!(!reparsed.has_unsupported_content());
+        let MathExpression::Run(first) = &reparsed.expressions[0] else {
+            panic!("first run");
+        };
+        let first_rpr = first.r_pr.as_ref().expect("first run r_pr");
+        assert_eq!(first_rpr.bold, Some(true));
+        assert_eq!(first_rpr.italic, Some(true));
+        assert_eq!(first_rpr.color.as_deref(), Some("FF0000"));
+        assert_eq!(first_rpr.font_ascii.as_deref(), Some("Cambria Math"));
+        assert_eq!(first_rpr.sz, Some(crate::units::HalfPoint(28)));
+
+        let MathExpression::Fraction(frac) = &reparsed.expressions[1] else {
+            panic!("fraction");
+        };
+        assert_eq!(
+            frac.ctrl_pr.as_ref().and_then(|r| r.sz),
+            Some(crate::units::HalfPoint(28))
+        );
+        let MathExpression::Run(num_run) = &frac.numerator.expressions[0] else {
+            panic!("numerator run");
+        };
+        assert_eq!(
+            num_run.r_pr.as_ref().and_then(|r| r.color.as_deref()),
+            Some("1F2933")
+        );
+
+        // Display equations also propagate apply_run_properties
+        let mut display = OfficeMath::display(vec![CT_OMath::new(vec![MathRun::new("y").into()])]);
+        display.apply_run_properties(&defaults);
+        let display_xml = String::from_utf8(display.to_xml().unwrap()).unwrap();
+        assert!(display_xml.contains(r#"w:ascii="Cambria Math""#));
+        assert!(display_xml.contains(r#"<w:sz w:val="28"/>"#));
     }
 }

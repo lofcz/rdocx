@@ -5857,4 +5857,56 @@ mod tests {
             assert_eq!(equation_from_latex(&tex.value).unwrap().value, parsed.value);
         }
     }
+
+    #[test]
+    fn default_font_table_and_styled_equation_roundtrip_in_document() {
+        let mut doc = crate::Document::new_with_profile(crate::WordCreationProfile::WordCompatible(
+            crate::WordPackageClass::Document,
+        ));
+        let font_names: Vec<String> = doc.fonts().into_iter().map(|font| font.name).collect();
+        for required in ["Calibri", "Times New Roman", "Cambria Math", "Courier New", "Aptos"] {
+            assert!(
+                font_names.iter().any(|name| name == required),
+                "missing default font {required} in {font_names:?}"
+            );
+        }
+
+        let mut math_pr = crate::MathProperties::new();
+        math_pr.math_font = Some("Cambria Math".to_owned());
+        doc.set_math_properties(math_pr).unwrap();
+
+        let converted = equation_from_latex(r"\frac{a+b}{c^2}").unwrap();
+        let mut om = crate::OfficeMath::inline(converted.value.expressions);
+        let mut r_pr = crate::RunProperties::default();
+        r_pr.font_ascii = Some("Cambria Math".to_owned());
+        r_pr.font_hansi = Some("Cambria Math".to_owned());
+        r_pr.font_cs = Some("Cambria Math".to_owned());
+        r_pr.sz = Some(crate::HalfPoint::from_pt(16.0));
+        r_pr.sz_cs = Some(crate::HalfPoint::from_pt(16.0));
+        om.apply_run_properties(&r_pr);
+
+        let mut p = doc.add_paragraph("");
+        p.mark().set_size(16.0);
+        p.add_equation(om).unwrap();
+
+        let bytes = doc.to_bytes().unwrap();
+        let reopened = crate::Document::from_bytes(&bytes).unwrap();
+        assert_eq!(
+            reopened
+                .math_properties()
+                .and_then(|props| props.math_font.as_deref()),
+            Some("Cambria Math")
+        );
+        let eq = reopened
+            .paragraph(0)
+            .unwrap()
+            .equations()
+            .next()
+            .expect("equation");
+        assert!(!eq.has_unsupported_content());
+        let eq_xml = String::from_utf8(eq.to_xml().unwrap()).unwrap();
+        assert!(eq_xml.contains(r#"w:ascii="Cambria Math""#), "{eq_xml}");
+        assert!(eq_xml.contains(r#"<w:sz w:val="32"/>"#), "{eq_xml}");
+        assert!(eq_xml.contains("<m:ctrlPr><w:rPr>"), "{eq_xml}");
+    }
 }

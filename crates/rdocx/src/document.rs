@@ -8285,7 +8285,11 @@ const PLAIN_EMBEDDED_FONT_CONTENT_TYPES: [&str; 9] = [
 const DEFAULT_FONT_TABLE_XML: &str = concat!(
     r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
     r#"<w:fonts xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">"#,
-    r#"<w:font w:name="Calibri"/><w:font w:name="Times New Roman"/>"#,
+    r#"<w:font w:name="Calibri"/>"#,
+    r#"<w:font w:name="Times New Roman"/>"#,
+    r#"<w:font w:name="Cambria Math"><w:family w:val="roman"/><w:pitch w:val="variable"/></w:font>"#,
+    r#"<w:font w:name="Courier New"><w:family w:val="modern"/><w:pitch w:val="fixed"/></w:font>"#,
+    r#"<w:font w:name="Aptos"><w:family w:val="swiss"/><w:pitch w:val="variable"/></w:font>"#,
     r#"</w:fonts>"#,
 );
 
